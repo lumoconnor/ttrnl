@@ -571,6 +571,98 @@ async function peerOpts(){
   if (q.get("relay") === "only") config.iceTransportPolicy = "relay";
   return h ? { host:h, port:+(q.get("peerport") || 9000), path:q.get("peerpath") || "/", secure:q.get("peersecure") === "1", config } : { config };
 }
+/* ---------------- Relay server (optional) ----------------
+   When RELAY_URL is set, the host and guests talk through a small WebSocket relay (relay/ in the repo, a Cloudflare
+   Worker) instead of a direct WebRTC link. It works on any network that can open web pages. The host still runs the rules.
+   ?net=p2p uses the direct link anyway; ?ws=wss://... tries another relay. WsHostPeer/WsGuestPeer mimic the bits of PeerJS used below. */
+const RELAY_URL = "";
+const RELAY = (() => { const q = new URLSearchParams(location.search); return q.get("net") === "p2p" ? "" : (q.get("ws") || RELAY_URL).replace(/\/+$/, ""); })();
+class Emitter { constructor(){ this.h = {}; } on(e, f){ (this.h[e] ||= []).push(f); return this; } emit(e, ...a){ (this.h[e] || []).slice().forEach(f => f(...a)); } }
+class WsConn extends Emitter {
+  constructor(send){ super(); this.open = false; this._send = send; }
+  send(m){ if (this.open) this._send(JSON.stringify(m)); }
+}
+// Keepalive: a "ping" every 15s (the relay answers "pong" itself). A socket that stops answering, for example after
+// an iPad or phone wakes from sleep, is treated as closed at once so the reconnect starts without waiting.
+function heartbeat(ws, onDead){
+  let last = Date.now(), dead = false;
+  const die = () => { if (dead) return; dead = true; clearInterval(t); ws.onmessage = ws.onclose = null; try { ws.close(); } catch {} onDead({ code:1006 }); };
+  const ping = () => { if (ws.readyState === 1) { try { ws.send("ping"); } catch {} } };
+  const t = setInterval(() => { if (ws.readyState > 1) return clearInterval(t); if (Date.now() - last > 35000) die(); else ping(); }, 15000);
+  return {
+    pong(){ last = Date.now(); },
+    stop(){ dead = true; clearInterval(t); },
+    // Called when the page comes back to the front: ping now and give up on the socket if no answer in 4s.
+    check(){ if (dead || ws.readyState !== 1) return; const at = Date.now(); ping(); setTimeout(() => { if (last < at) die(); }, 4000); },
+  };
+}
+function hostKey(code){
+  const k = "nfr-hostkey-" + code; let v = store.get(k);
+  if (!v) { v = [...crypto.getRandomValues(new Uint8Array(16))].map(b => b.toString(16).padStart(2, "0")).join(""); store.set(k, v); }
+  return v;
+}
+class WsHostPeer extends Emitter {
+  constructor(code){ super(); this.code = code; this.conns = new Map(); this.destroyed = false; this.disconnected = true; this.everOpen = false; this.dial(); }
+  dial(){
+    if (this.ws && this.ws.readyState < 2) return;
+    const ws = this.ws = new WebSocket(`${RELAY}/room/${this.code}?role=host&key=${hostKey(this.code)}`);
+    const hb = this.hb = heartbeat(ws, e => onclose(e));
+    ws.onmessage = e => {
+      if (ws !== this.ws) return;
+      hb.pong(); if (e.data === "pong") return;
+      let m; try { m = JSON.parse(e.data); } catch { return; }
+      if (m.t === "ready") { this.disconnected = false; this.everOpen = true; this.emit("open", this.code); }
+      else if (m.t === "open") {
+        const c = new WsConn(d => ws.readyState === 1 && ws.send(JSON.stringify({ c:m.c, d })));
+        this.conns.set(m.c, c); this.emit("connection", c); c.open = true; c.emit("open");
+      }
+      else if (m.t === "m") { const c = this.conns.get(m.c); if (!c) return; let d; try { d = JSON.parse(m.d); } catch { return; } c.emit("data", d); }
+      else if (m.t === "close") this.drop(m.c);
+    };
+    const onclose = ws.onclose = e => {
+      hb.stop();
+      if (ws !== this.ws) return;
+      [...this.conns.keys()].forEach(id => this.drop(id));
+      if (this.destroyed) return;
+      this.disconnected = true;
+      if (!this.everOpen) this.emit("error", e.code === 4001 ? { type:"unavailable-id", message:"Code in use" } : { type:"network", message:"Couldn't reach the relay" });
+      else if (e.code === 4003) { this.destroyed = true; this.emit("error", { type:"unavailable-id", message:"Opened in another tab" }); }
+      else this.emit("disconnected");
+    };
+  }
+  drop(id){ const c = this.conns.get(id); if (!c) return; this.conns.delete(id); c.open = false; c.emit("close"); }
+  reconnect(){ if (!this.destroyed) this.dial(); }
+  check(){ this.hb?.check(); }
+  destroy(){ this.destroyed = true; this.hb?.stop(); try { this.ws?.close(); } catch {} }
+}
+class WsGuestPeer extends Emitter {
+  constructor(){ super(); this.destroyed = false; this.disconnected = false; this.sockets = new Set(); this.everReached = false; queueMicrotask(() => this.emit("open", "guest")); }
+  connect(peerId){
+    const code = peerId.slice(PEER_PREFIX.length);
+    const ws = new WebSocket(`${RELAY}/room/${code}?role=guest`); this.sockets.add(ws);
+    const c = new WsConn(d => ws.readyState === 1 && ws.send(d));
+    let ready = false;
+    const hb = heartbeat(ws, e => onclose(e)); this.hbs ||= new Set(); this.hbs.add(hb);
+    ws.onopen = () => { this.everReached = true; };
+    ws.onmessage = e => {
+      hb.pong(); if (e.data === "pong") return;
+      if (!ready) { ready = true; c.open = true; c.emit("iceStateChanged", "connected"); c.emit("open"); return; }
+      let d; try { d = JSON.parse(e.data); } catch { return; } c.emit("data", d);
+    };
+    const onclose = ws.onclose = e => {
+      hb.stop(); this.hbs.delete(hb);
+      this.sockets.delete(ws); c.open = false;
+      if (this.destroyed) return;
+      if (!ready && e.code === 4004) this.emit("error", { type:"peer-unavailable", message:"No game" });
+      else if (!ready && !this.everReached) this.emit("error", { type:"server-error", message:"Couldn't reach the relay" });
+      c.emit("close");
+    };
+    return c;
+  }
+  reconnect(){}
+  check(){ this.hbs?.forEach(h => h.check()); }
+  destroy(){ this.destroyed = true; this.hbs?.forEach(h => h.stop()); this.sockets.forEach(ws => { try { ws.close(); } catch {} }); }
+}
 const netErr = (code, message) => Object.assign(new Error(message || code), { code });
 const docSnap = d => ({ exists: d != null, data: () => (d == null ? undefined : structuredClone(d)) });
 const colSnap = list => ({ docs: list.map(x => ({ id:x.id, data: () => structuredClone(x.data) })) });
@@ -581,9 +673,9 @@ function setNetDown(v){ if (netDown !== v) { netDown = v; if (state) { play(v ? 
 class HostStore {
   constructor(code){ this.code = code; this.docs = new Map(); this.local = new Set(); this.conns = new Set(); this.ready = false; }
   async open(){
-    const opts = await peerOpts();
+    const opts = RELAY ? null : await peerOpts();
     return new Promise((resolve, reject) => {
-      const peer = this.peer = new Peer(PEER_PREFIX + this.code, opts);
+      const peer = this.peer = RELAY ? new WsHostPeer(this.code) : new Peer(PEER_PREFIX + this.code, opts);
       peer.on("open", () => { this.ready = true; setNetDown(false); resolve(this); });
       this.wake = () => { if (!peer.destroyed && peer.disconnected) peer.reconnect(); };
       peer.on("error", e => { if (!this.ready) { peer.destroy(); reject(netErr(e.type, e.message)); } else console.warn("peer", e.type, e.message); });
@@ -633,10 +725,10 @@ class HostStore {
 class GuestStore {
   constructor(code){ this.code = code; this.n = 0; this.waiting = new Map(); this.subs = new Map(); this.lastSets = new Map(); this.closed = false; }
   async open(){
-    const opts = await peerOpts();
+    const opts = RELAY ? null : await peerOpts();
     if (this.closed) throw netErr("closed");
     return new Promise((resolve, reject) => {
-      const peer = this.peer = new Peer(opts);
+      const peer = this.peer = RELAY ? new WsGuestPeer() : new Peer(opts);
       let first = true;
       const fail = e => { if (first) { first = false; this.close(); reject(e); } };
       // Say which step stalled: the connection service, or the direct link to the host's device.
@@ -698,7 +790,7 @@ let net = null;
 // Back from the background (iPad apps are paused when you switch away): reconnect straight away and keep the screen on.
 document.addEventListener("visibilitychange", () => {
   if (document.visibilityState !== "visible") return;
-  net?.wake?.(); if (net instanceof GuestStore && !net.conn?.open) net.connect();
+  net?.peer?.check?.(); net?.wake?.(); if (net instanceof GuestStore && !net.conn?.open) net.connect();
   if (state && state.phase !== "ended") keepAwake(true);
 });
 async function keepAwake(on){

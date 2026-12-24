@@ -1,0 +1,39 @@
+name: Deploy relay server
+
+# Puts relay/ on Cloudflare Workers. Needs two repository secrets:
+#   CLOUDFLARE_API_TOKEN  (Cloudflare dashboard > My Profile > API Tokens > "Edit Cloudflare Workers" template)
+#   CLOUDFLARE_ACCOUNT_ID (Cloudflare dashboard > Workers & Pages, shown on the right)
+# Run it from the Actions tab ("Run workflow"); it also runs when relay/ changes on main.
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ["relay/**", ".github/workflows/relay.yml"]
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check secrets
+        id: check
+        env:
+          TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          if [ -z "$TOKEN" ]; then echo "No CLOUDFLARE_API_TOKEN secret yet, so nothing to deploy." >> "$GITHUB_STEP_SUMMARY"; echo "ok=false" >> "$GITHUB_OUTPUT"; else echo "ok=true" >> "$GITHUB_OUTPUT"; fi
+      - uses: actions/checkout@v4
+        if: steps.check.outputs.ok == 'true'
+      - uses: cloudflare/wrangler-action@v3
+        id: wrangler
+        if: steps.check.outputs.ok == 'true'
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          workingDirectory: relay
+      - name: Show the relay address
+        if: steps.check.outputs.ok == 'true'
+        env:
+          URL: ${{ steps.wrangler.outputs.deployment-url }}
+        run: echo "Relay deployed at ${URL:-the workers.dev address in the log above}" >> "$GITHUB_STEP_SUMMARY"
