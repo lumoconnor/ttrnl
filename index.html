@@ -575,7 +575,7 @@ async function peerOpts(){
    When RELAY_URL is set, the host and guests talk through a small WebSocket relay (relay/ in the repo, a Cloudflare
    Worker) instead of a direct WebRTC link. It works on any network that can open web pages. The host still runs the rules.
    ?net=p2p uses the direct link anyway; ?ws=wss://... tries another relay. WsHostPeer/WsGuestPeer mimic the bits of PeerJS used below. */
-const RELAY_URL = "";
+const RELAY_URL = "wss://nfrails-relay.lumoconnor.workers.dev";
 const RELAY = (() => { const q = new URLSearchParams(location.search); return q.get("net") === "p2p" ? "" : (q.get("ws") || RELAY_URL).replace(/\/+$/, ""); })();
 class Emitter { constructor(){ this.h = {}; } on(e, f){ (this.h[e] ||= []).push(f); return this; } emit(e, ...a){ (this.h[e] || []).slice().forEach(f => f(...a)); } }
 class WsConn extends Emitter {
