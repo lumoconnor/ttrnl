@@ -536,15 +536,41 @@ const pending = () => !local && lastSent && !(state?.processed?.[me] >= lastSent
    Guests reach them over a WebRTC data channel made with PeerJS; the PeerJS broker only introduces the browsers.
    The API is the small document store the game was written against: doc(path).get/set/onSnapshot, doc(path).collection(name).onSnapshot. */
 const PEER_PREFIX = "nfrails-v1-";
-const PEER_OPTS = (() => {
+// Relay (TURN) for when the two devices can't link directly, e.g. Safari on iOS and Chrome on Android hide their
+// local addresses from each other, or the Wi-Fi keeps devices apart. PeerJS's own free relay has been shut down.
+// METERED_KEY: optional key from a free metered.ca account (more reliable); without it we use Metered's public
+// Open Relay, whose shared secret is published, and make short-lived credentials from it in the browser.
+const METERED_KEY = "", METERED_APP = "";
+const STUN = { urls:["stun:stun.l.google.com:19302", "stun:stun1.l.google.com:19302", "stun:stun.cloudflare.com:3478"] };
+async function openRelayServers(){
+  const user = Math.floor(Date.now() / 1000) + 24 * 3600 + ":nfrails";
+  const enc = new TextEncoder();
+  const key = await crypto.subtle.importKey("raw", enc.encode("openrelayprojectsecret"), { name:"HMAC", hash:"SHA-1" }, false, ["sign"]);
+  const credential = btoa(String.fromCharCode(...new Uint8Array(await crypto.subtle.sign("HMAC", key, enc.encode(user)))));
+  const h = "staticauth.openrelay.metered.ca";
+  return [{ urls:[`turn:${h}:80`, `turn:${h}:80?transport=tcp`, `turn:${h}:443`, `turns:${h}:443?transport=tcp`], username:user, credential }];
+}
+let relayCache = null;
+async function relayServers(){
+  if (relayCache && relayCache.until > Date.now()) return relayCache.list;
+  let list = [];
+  try {
+    if (METERED_KEY) {
+      const r = await fetch(`https://${METERED_APP}.metered.live/api/v1/turn/credentials?apiKey=${METERED_KEY}`);
+      if (r.ok) list = await r.json();
+    }
+    if (!list.length) list = await openRelayServers();
+  } catch (e) { console.warn("relay", e); }
+  relayCache = { list, until: Date.now() + 6 * 3600 * 1000 };
+  return list;
+}
+// ?relay=0 turns the relay off, ?relay=only forces it (for testing).
+async function peerOpts(){
   const q = new URLSearchParams(location.search), h = q.get("peerhost");
-  // Several STUN servers plus PeerJS's TURN relay over UDP and TCP, so devices on different networks can still find a route.
-  const config = { iceServers:[
-    { urls:["stun:stun.l.google.com:19302", "stun:stun1.l.google.com:19302", "stun:stun.cloudflare.com:3478"] },
-    { urls:["turn:eu-0.turn.peerjs.com:3478", "turn:us-0.turn.peerjs.com:3478", "turn:eu-0.turn.peerjs.com:3478?transport=tcp", "turn:us-0.turn.peerjs.com:3478?transport=tcp"], username:"peerjs", credential:"peerjsp" },
-  ], sdpSemantics:"unified-plan" };
+  const config = { iceServers:[STUN, ...(q.get("relay") === "0" ? [] : await relayServers())] };
+  if (q.get("relay") === "only") config.iceTransportPolicy = "relay";
   return h ? { host:h, port:+(q.get("peerport") || 9000), path:q.get("peerpath") || "/", secure:q.get("peersecure") === "1", config } : { config };
-})();
+}
 const netErr = (code, message) => Object.assign(new Error(message || code), { code });
 const docSnap = d => ({ exists: d != null, data: () => (d == null ? undefined : structuredClone(d)) });
 const colSnap = list => ({ docs: list.map(x => ({ id:x.id, data: () => structuredClone(x.data) })) });
@@ -554,9 +580,10 @@ function setNetDown(v){ if (netDown !== v) { netDown = v; if (state) { play(v ? 
 
 class HostStore {
   constructor(code){ this.code = code; this.docs = new Map(); this.local = new Set(); this.conns = new Set(); this.ready = false; }
-  open(){
+  async open(){
+    const opts = await peerOpts();
     return new Promise((resolve, reject) => {
-      const peer = this.peer = new Peer(PEER_PREFIX + this.code, PEER_OPTS);
+      const peer = this.peer = new Peer(PEER_PREFIX + this.code, opts);
       peer.on("open", () => { this.ready = true; setNetDown(false); resolve(this); });
       this.wake = () => { if (!peer.destroyed && peer.disconnected) peer.reconnect(); };
       peer.on("error", e => { if (!this.ready) { peer.destroy(); reject(netErr(e.type, e.message)); } else console.warn("peer", e.type, e.message); });
@@ -605,9 +632,11 @@ class HostStore {
 
 class GuestStore {
   constructor(code){ this.code = code; this.n = 0; this.waiting = new Map(); this.subs = new Map(); this.lastSets = new Map(); this.closed = false; }
-  open(){
+  async open(){
+    const opts = await peerOpts();
+    if (this.closed) throw netErr("closed");
     return new Promise((resolve, reject) => {
-      const peer = this.peer = new Peer(PEER_OPTS);
+      const peer = this.peer = new Peer(opts);
       let first = true;
       const fail = e => { if (first) { first = false; this.close(); reject(e); } };
       // Say which step stalled: the connection service, or the direct link to the host's device.
