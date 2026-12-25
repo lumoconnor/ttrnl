@@ -229,6 +229,9 @@ button.card{padding:4px 5px}
 /* Cards in flight, face-up refill, hand gain, your-turn pulse */
 .flycard{position:fixed;z-index:60;pointer-events:none;text-align:left;width:44px;height:62px;border-radius:7px;border:2px solid rgba(0,0,0,.35);box-shadow:0 8px 20px #0006;font-size:10px;font-weight:700;padding:4px 3px;transition:transform .55s cubic-bezier(.3,.7,.3,1),opacity .55s ease-in}
 .flycard.back{background:#8fb6d8;border-color:#3d6282}
+#fx{position:absolute;left:0;top:0;width:100px;height:100px;pointer-events:none;visibility:hidden;z-index:60}
+#fx>*{visibility:visible}
+#fx>.flycard,#fx>.dealcard{position:absolute}
 .dealcard{position:fixed;z-index:60;pointer-events:none;width:44px;height:62px;perspective:400px;transition:transform .45s cubic-bezier(.3,.7,.3,1)}
 .dealcard .dc{position:relative;width:100%;height:100%;transform-style:preserve-3d;transition:transform .45s ease-in-out}
 .dealcard .flycard{position:absolute;left:0;top:0;transition:none;backface-visibility:hidden;-webkit-backface-visibility:hidden}
@@ -1866,15 +1869,28 @@ function animateClaim(id, pid){
 /* Card movement: a card flies from the pile or face-up slot to whoever took it. */
 const reduceMotion = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
 let prevHand = null, prevHandOf = null; const handGlow = {}, mkFlip = {};
+/* Flying cards live in one layer pinned to the top-left of the page, and every position is measured relative to that
+   layer (also correcting for any scale between measured and drawn pixels, as with Safari's page zoom). So a flying card
+   lines up with the real pile and slot even where the browser's screen coordinates and fixed positioning disagree. */
+function fxLayer(){
+  let l = document.getElementById("fx");
+  if (!l) { l = document.createElement("div"); l.id = "fx"; l.setAttribute("aria-hidden", "true"); document.body.appendChild(l); }
+  return l;
+}
+function fxRect(r){
+  const L = fxLayer().getBoundingClientRect(), k = L.width / 100 || 1;
+  return { x:(r.left - L.left) / k, y:(r.top - L.top) / k, w:r.width / k, h:r.height / k };
+}
 function flyCard(from, to, c){
   if (!from || !to || reduceMotion()) return;
-  const a = from.getBoundingClientRect(), b = to.getBoundingClientRect(); if (!a.width || !b.width) return;
+  const ra = from.getBoundingClientRect(), rb = to.getBoundingClientRect(); if (!ra.width || !rb.width) return;
+  const a = fxRect(ra), b = fxRect(rb);
   const f = document.createElement("div"); f.className = "flycard" + (c ? ` card c-${c}` : " back");
   if (c) { f.style.background = CARD[c].hex; f.innerHTML = `<span class="lbl">${esc(CARD[c].label)}</span>`; }
   // Starts the same size as the pile or slot it leaves (smaller on tablets), exactly on top of it.
-  f.style.width = a.width + "px"; f.style.height = a.height + "px"; f.style.left = a.left + "px"; f.style.top = a.top + "px";
-  document.body.appendChild(f);
-  const dx = b.left + b.width / 2 - (a.left + a.width / 2), dy = b.top + b.height / 2 - (a.top + a.height / 2);
+  f.style.width = a.w + "px"; f.style.height = a.h + "px"; f.style.left = a.x + "px"; f.style.top = a.y + "px";
+  fxLayer().appendChild(f);
+  const dx = b.x + b.w / 2 - (a.x + a.w / 2), dy = b.y + b.h / 2 - (a.y + a.h / 2);
   requestAnimationFrame(() => requestAnimationFrame(() => { f.style.transform = `translate(${dx}px,${dy}px) scale(.7)`; f.style.opacity = ".15"; }));
   setTimeout(() => f.remove(), 650);
 }
@@ -1887,15 +1903,15 @@ function dealCard(from, to, c, delay, slot){
   const f = document.createElement("div"); f.className = "dealcard";
   f.innerHTML = `<div class="dc"><div class="flycard back"></div><div class="flycard card c-${c} front" style="background:${CARD[c].hex}"><span class="lbl">${esc(CARD[c].label)}</span></div></div>`;
   f.style.visibility = "hidden";
-  document.body.appendChild(f);
+  fxLayer().appendChild(f);
   // The pile and the slot are looked up again on every frame: the page can re-render or shift (a status line wrapping,
   // the pile getting thinner) while the card is in the air, and the card must land exactly where the slot is when it arrives.
-  const rectOf = (sel, el, last) => { const x = (sel && document.querySelector(sel)) || el; const r = x?.isConnected ? x.getBoundingClientRect() : null; return r && r.width ? r : last; };
-  let a = a0, b = b0;
+  const rectOf = (sel, el, last) => { const x = (sel && document.querySelector(sel)) || el; const r = x?.isConnected ? x.getBoundingClientRect() : null; return r && r.width ? fxRect(r) : last; };
+  let a = fxRect(a0), b = fxRect(b0);
   const place = k => {
     a = rectOf("#drawDeck", from, a); b = rectOf(slot != null ? `[data-mk="${slot}"]` : null, to, b);
-    const w = a.width + (b.width - a.width) * k, h = a.height + (b.height - a.height) * k;
-    const x = a.left + (b.left - a.left) * k, y = a.top + (b.top - a.top) * k;
+    const w = a.w + (b.w - a.w) * k, h = a.h + (b.h - a.h) * k;
+    const x = a.x + (b.x - a.x) * k, y = a.y + (b.y - a.y) * k;
     f.style.width = w + "px"; f.style.height = h + "px"; f.style.transform = `translate(${x}px,${y}px)`;
     f.querySelectorAll(".flycard").forEach(e => { e.style.width = w + "px"; e.style.height = h + "px"; });
   };
