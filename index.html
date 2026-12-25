@@ -359,7 +359,7 @@ function startGame(s){
   s.deck = []; BOARD.colors.forEach(c => { for (let i = 0; i < c.count; i++) s.deck.push(c.id); });
   shuffle(s.deck); s.discard = []; s.market = [];
   // Long tickets (as in the Europe rules): each player is dealt one with their regular starting tickets. They never go
-  // in the ticket pile: a long ticket nobody keeps, and the ones nobody was dealt, are out of the game.
+  // in the ticket pile: the ones nobody was dealt are out of the game, and so is any starting ticket that isn't kept.
   s.ticketDeck = shuffle(BOARD.tickets.filter(t => !t.long).map(t => t.id));
   const longs = shuffle(BOARD.tickets.filter(t => t.long).map(t => t.id));
   for (const p of s.players) {
@@ -422,7 +422,8 @@ function apply(s, pid, a){
     const keep = [...new Set(a.ids || [])].filter(id => p.pending.includes(id));
     const min = s.phase === "initialTickets" ? R.ticketsKeepStart : R.ticketsKeep;
     if (keep.length < Math.min(min, p.pending.length)) fail(`Keep at least ${min} ticket${min > 1 ? "s" : ""}.`);
-    const back = p.pending.filter(id => !keep.includes(id) && !TICKET[id].long); // a long ticket that isn't kept leaves the game
+    // Europe rules: starting tickets that aren't kept (long or regular) leave the game; later draws go to the bottom of the pile.
+    const back = s.phase === "initialTickets" ? [] : p.pending.filter(id => !keep.includes(id));
     p.tickets.push(...keep); s.ticketDeck.unshift(...back); p.pending = [];
     addEv(s, { type:"kept", pid, kept:keep.length, initial:s.phase === "initialTickets" });
     if (s.phase === "initialTickets") {
@@ -1202,7 +1203,7 @@ function render(){
   if (pk !== tkKey) { tkKey = pk; tkSel = new Set(); }
   if (mp?.pending?.length) {
     const min = s.phase === "initialTickets" ? R.ticketsKeepStart : R.ticketsKeep;
-    html += `<div class="panel claim"><h2>Choose tickets</h2><div class="small muted">Keep at least ${min}. Unfinished tickets cost their points at the end.${mp.pending.some(id => TICKET[id].long) ? " A long ticket you don't keep leaves the game." : ""}</div><div class="tix cards">${dealTickets(mp.pending.map(id => ticketCard(id, { keep:tkSel.has(id) })), mp.pending)}</div><button class="primary" id="keepBtn" data-min="${Math.min(min, mp.pending.length)}" ${wait || tkSel.size < Math.min(min, mp.pending.length) ? "disabled" : ""}>Keep selected</button></div>`;
+    html += `<div class="panel claim"><h2>Choose tickets</h2><div class="small muted">Keep at least ${min}. Unfinished tickets cost their points at the end.${s.phase === "initialTickets" ? " Tickets you don't keep leave the game." : ""}</div><div class="tix cards">${dealTickets(mp.pending.map(id => ticketCard(id, { keep:tkSel.has(id) })), mp.pending)}</div><button class="primary" id="keepBtn" data-min="${Math.min(min, mp.pending.length)}" ${wait || tkSel.size < Math.min(min, mp.pending.length) ? "disabled" : ""}>Keep selected</button></div>`;
   }
   // market
   if (s.phase !== "ended") {
