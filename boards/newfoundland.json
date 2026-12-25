@@ -1581,7 +1581,7 @@
    "6": 15
   },
   "longestPathBonus": 10,
-  "ticketsOfferedStart": 3,
+  "longTicketsStart": 1, "ticketsOfferedStart": 3,
   "ticketsKeepStart": 2,
   "ticketsOffered": 3,
   "ticketsKeep": 1,
