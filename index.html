@@ -1899,13 +1899,14 @@ function dealCard(from, to, c, delay, slot){
     f.style.width = w + "px"; f.style.height = h + "px"; f.style.transform = `translate(${x}px,${y}px)`;
     f.querySelectorAll(".flycard").forEach(e => { e.style.width = w + "px"; e.style.height = h + "px"; });
   };
-  f.style.left = "0px"; f.style.top = "0px"; f.style.transition = "none"; place(0);
-  const dur = 450, ease = t => 1 - Math.pow(1 - t, 3);
+  f.style.left = "0px"; f.style.top = "0px"; f.style.transition = "none"; f.firstChild.style.transition = "none"; place(0);
+  // Move and turn are both driven by the same clock, so on the last frame the card is exactly flat and exactly in place.
+  const dur = 450, ease = t => 1 - Math.pow(1 - t, 3), turn = t => t < .5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
   setTimeout(() => {
-    f.style.visibility = ""; f.firstChild.style.transform = "rotateY(180deg)";
+    f.style.visibility = "";
     const t0 = performance.now();
     const step = now => {
-      const t = Math.min(1, (now - t0) / dur); place(ease(t));
+      const t = Math.min(1, (now - t0) / dur); place(ease(t)); f.firstChild.style.transform = `rotateY(${(180 * turn(t)).toFixed(2)}deg)`;
       if (t < 1) return requestAnimationFrame(step);
       // Landed: show the real card and take the flying one away in the same frame, so nothing jumps.
       reveal(); f.remove();
