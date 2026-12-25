@@ -1879,26 +1879,45 @@ function flyCard(from, to, c){
   setTimeout(() => f.remove(), 650);
 }
 // A face-up refill: a card leaves the pile face down and turns face up on its way to the slot.
-function dealCard(from, to, c, delay){
-  if (!from || !to || reduceMotion()) return;
-  const a = from.getBoundingClientRect(), b = to.getBoundingClientRect(); if (!a.width || !b.width) return;
+function dealCard(from, to, c, delay, slot){
+  const token = slot != null ? mkFlip[slot] : null;
+  const reveal = () => { if (slot == null || mkFlip[slot] !== token) return; delete mkFlip[slot]; const el = document.querySelector(`[data-mk="${slot}"]`); if (el) el.style.visibility = ""; };
+  if (!from || !to || reduceMotion()) return reveal();
+  const a0 = from.getBoundingClientRect(), b0 = to.getBoundingClientRect(); if (!a0.width || !b0.width) return reveal();
   const f = document.createElement("div"); f.className = "dealcard";
   f.innerHTML = `<div class="dc"><div class="flycard back"></div><div class="flycard card c-${c} front" style="background:${CARD[c].hex}"><span class="lbl">${esc(CARD[c].label)}</span></div></div>`;
-  // Same size as the face-up slot it lands in (smaller on tablets), so it starts exactly on the pile and lands exactly in place.
-  const w = b.width, h = b.height;
-  f.style.width = w + "px"; f.style.height = h + "px";
-  f.querySelectorAll(".flycard").forEach(e => { e.style.width = w + "px"; e.style.height = h + "px"; });
-  f.style.left = a.left + (a.width - w) / 2 + "px"; f.style.top = a.top + (a.height - h) / 2 + "px"; f.style.visibility = "hidden";
+  f.style.visibility = "hidden";
   document.body.appendChild(f);
-  const dx = b.left + b.width / 2 - (a.left + a.width / 2), dy = b.top + b.height / 2 - (a.top + a.height / 2);
-  setTimeout(() => { f.style.visibility = ""; requestAnimationFrame(() => requestAnimationFrame(() => { f.style.transform = `translate(${dx}px,${dy}px)`; f.firstChild.style.transform = "rotateY(180deg)"; })); }, delay);
-  setTimeout(() => f.remove(), delay + 480);
+  // The pile and the slot are looked up again on every frame: the page can re-render or shift (a status line wrapping,
+  // the pile getting thinner) while the card is in the air, and the card must land exactly where the slot is when it arrives.
+  const rectOf = (sel, el, last) => { const x = (sel && document.querySelector(sel)) || el; const r = x?.isConnected ? x.getBoundingClientRect() : null; return r && r.width ? r : last; };
+  let a = a0, b = b0;
+  const place = k => {
+    a = rectOf("#drawDeck", from, a); b = rectOf(slot != null ? `[data-mk="${slot}"]` : null, to, b);
+    const w = a.width + (b.width - a.width) * k, h = a.height + (b.height - a.height) * k;
+    const x = a.left + (b.left - a.left) * k, y = a.top + (b.top - a.top) * k;
+    f.style.width = w + "px"; f.style.height = h + "px"; f.style.transform = `translate(${x}px,${y}px)`;
+    f.querySelectorAll(".flycard").forEach(e => { e.style.width = w + "px"; e.style.height = h + "px"; });
+  };
+  f.style.left = "0px"; f.style.top = "0px"; f.style.transition = "none"; place(0);
+  const dur = 450, ease = t => 1 - Math.pow(1 - t, 3);
+  setTimeout(() => {
+    f.style.visibility = ""; f.firstChild.style.transform = "rotateY(180deg)";
+    const t0 = performance.now();
+    const step = now => {
+      const t = Math.min(1, (now - t0) / dur); place(ease(t));
+      if (t < 1) return requestAnimationFrame(step);
+      // Landed: show the real card and take the flying one away in the same frame, so nothing jumps.
+      reveal(); f.remove();
+    };
+    requestAnimationFrame(step);
+  }, delay);
 }
 function showDraw(e, gained){
   const L = e.last; if (!L) return;
   const from = L.from === "deck" ? document.getElementById("drawDeck") : document.querySelector(`[data-mk="${L.from}"]`);
   // A face-up card is replaced from the pile: a card back is dealt to the slot, then flips over.
-  if (L.from !== "deck" && state.market?.[L.from]) { mkFlip[L.from] = performance.now() + 640; dealCard(document.getElementById("drawDeck"), from, state.market[L.from], 160); }
+  if (L.from !== "deck" && state.market?.[L.from]) { mkFlip[L.from] = performance.now() + 2000; dealCard(document.getElementById("drawDeck"), from, state.market[L.from], 160, L.from); }
   const mine = e.pid === me && !(local && local.handoff);
   // Your own pile draw: you get to see its colour land in your hand.
   const c = L.c || (mine ? gained.shift() : null);
