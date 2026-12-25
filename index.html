@@ -1871,7 +1871,8 @@ function flyCard(from, to, c){
   const a = from.getBoundingClientRect(), b = to.getBoundingClientRect(); if (!a.width || !b.width) return;
   const f = document.createElement("div"); f.className = "flycard" + (c ? ` card c-${c}` : " back");
   if (c) { f.style.background = CARD[c].hex; f.innerHTML = `<span class="lbl">${esc(CARD[c].label)}</span>`; }
-  f.style.left = a.left + a.width / 2 - 22 + "px"; f.style.top = a.top + a.height / 2 - 31 + "px";
+  // Starts the same size as the pile or slot it leaves (smaller on tablets), exactly on top of it.
+  f.style.width = a.width + "px"; f.style.height = a.height + "px"; f.style.left = a.left + "px"; f.style.top = a.top + "px";
   document.body.appendChild(f);
   const dx = b.left + b.width / 2 - (a.left + a.width / 2), dy = b.top + b.height / 2 - (a.top + a.height / 2);
   requestAnimationFrame(() => requestAnimationFrame(() => { f.style.transform = `translate(${dx}px,${dy}px) scale(.7)`; f.style.opacity = ".15"; }));
@@ -1883,7 +1884,11 @@ function dealCard(from, to, c, delay){
   const a = from.getBoundingClientRect(), b = to.getBoundingClientRect(); if (!a.width || !b.width) return;
   const f = document.createElement("div"); f.className = "dealcard";
   f.innerHTML = `<div class="dc"><div class="flycard back"></div><div class="flycard card c-${c} front" style="background:${CARD[c].hex}"><span class="lbl">${esc(CARD[c].label)}</span></div></div>`;
-  f.style.left = a.left + a.width / 2 - 22 + "px"; f.style.top = a.top + a.height / 2 - 31 + "px"; f.style.visibility = "hidden";
+  // Same size as the face-up slot it lands in (smaller on tablets), so it starts exactly on the pile and lands exactly in place.
+  const w = b.width, h = b.height;
+  f.style.width = w + "px"; f.style.height = h + "px";
+  f.querySelectorAll(".flycard").forEach(e => { e.style.width = w + "px"; e.style.height = h + "px"; });
+  f.style.left = a.left + (a.width - w) / 2 + "px"; f.style.top = a.top + (a.height - h) / 2 + "px"; f.style.visibility = "hidden";
   document.body.appendChild(f);
   const dx = b.left + b.width / 2 - (a.left + a.width / 2), dy = b.top + b.height / 2 - (a.top + a.height / 2);
   setTimeout(() => { f.style.visibility = ""; requestAnimationFrame(() => requestAnimationFrame(() => { f.style.transform = `translate(${dx}px,${dy}px)`; f.firstChild.style.transform = "rotateY(180deg)"; })); }, delay);
