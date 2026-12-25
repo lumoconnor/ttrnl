@@ -67,10 +67,14 @@ button,.card,.pile,.tk,label{touch-action:manipulation}
 .claimopt{border:1px solid var(--line);border-radius:10px;padding:10px 12px;display:grid;gap:8px}
 .claimopt h3{margin:0}
 .boardwrap.pan{cursor:grab}.boardwrap.dragging{cursor:grabbing}
-@supports (height:100dvh){.boardbox{--maph:calc(100dvh - 24px)}}
+@supports (height:100svh){.boardbox{--maph:calc(100svh - 24px)}}
+#vhProbe{position:fixed;top:0;left:0;width:0;height:100vh;visibility:hidden;pointer-events:none}
+@supports (height:100svh){#vhProbe{height:100svh}}
 /* The box keeps the map's shape and is never taller than the window space below the top bar (set by fitBoard); at zoom 1 the map fills it exactly. */
 .boardwrap svg{display:block;height:auto;width:calc(var(--z) * 100%)}
 .zoom{position:absolute;top:8px;left:8px;z-index:2;display:flex;gap:6px}
+.panback{position:absolute;top:8px;right:8px;z-index:2;min-height:44px;padding:0 14px;background:var(--panel);font-weight:700;box-shadow:0 2px 10px #0003;animation:pbIn .25s ease}
+@keyframes pbIn{from{opacity:0;transform:translateY(-6px)}}
 .zoom button{min-width:44px;min-height:44px;padding:0 12px;font-size:22px;line-height:1;background:var(--panel)}
 .rt.own,.rt.own *{cursor:default;pointer-events:none!important}
 .route-hit{fill:none;stroke:transparent;stroke-width:26;pointer-events:stroke}
@@ -154,9 +158,10 @@ button.card{padding:4px 5px}
 /* Move banner */
 #moveBanner{position:fixed;left:50%;top:12px;z-index:50;transform:translate(-50%,-140%);transition:transform .25s ease;pointer-events:none;max-width:min(560px,calc(100vw - 24px))}
 #moveBanner.show{transform:translate(-50%,0)}
-#moveBanner .mb{display:flex;align-items:center;gap:10px;padding:10px 16px 10px 12px;border-radius:12px;background:#1c2830f2;color:#fff;font-weight:700;box-shadow:0 6px 24px #0005;border-left:8px solid var(--pc)}
+#moveBanner .mb{display:flex;align-items:center;gap:10px;padding:10px 16px 10px 12px;border-radius:12px;background:#1c2830f2;color:#fff;font-weight:700;box-shadow:0 6px 24px #0005}
 #moveBanner .mb .dot{width:14px;height:14px;border-radius:50%;background:var(--pc);flex:none;box-shadow:0 0 0 2px #fff}
 #moveBanner .mb .sub{font-weight:400;opacity:.85}
+#moveBanner .mb.you{font-size:18px;padding:12px 20px 12px 14px;box-shadow:0 0 0 3px var(--pc),0 6px 24px #0005}
 /* Claimed route: cars land one at a time, then the route glows */
 @keyframes carIn{0%{transform:scale(.2);opacity:0}100%{transform:scale(1);opacity:1}}
 @keyframes routeGlow{0%{stroke-opacity:0}25%{stroke-opacity:.7}100%{stroke-opacity:0}}
@@ -1217,7 +1222,7 @@ function render(){
   left += `<div class="panel"><h3>Game log</h3><div class="log">${s.log.slice(-40).filter(l => !(s.phase === "ended" && REV.steps && !REV.done && l.startsWith("Game over"))).map(l => `<div>${esc(l)}</div>`).join("")}</div></div>`;
   html += `</div>`; html = html.replace("<!--LEFT-->", `<div class="side left">${left}</div>`);
   g.innerHTML = html; wire(); keepAwake(s.phase !== "ended"); if (s.phase === "ended" && REV.steps) { wireReveal(); revealMap(); }
-  fitBoard();
+  fitBoard(); showPanBack();
   const bw = g.querySelector(".boardwrap"); if (bw && keep) { bw.scrollLeft = keep[0]; bw.scrollTop = keep[1]; }
   afterRender(); // after the view is restored, so a claim's glide starts from where you were looking
   const le = g.querySelector(".log"); if (le && logAtBottom) le.scrollTop = le.scrollHeight;
@@ -1294,9 +1299,17 @@ function wire(){
   });
 }
 function wireRoutes(){ /* routes are picked by wireBoard: the closest open route to a tap */ }
+// The window height to fit the map to. Mobile Safari and Chrome grow window.innerHeight when their toolbars slide away
+// on scroll, which made the map jump to a bigger size part way down the page. The small viewport height (100svh,
+// toolbars showing) stays the same while scrolling, so the map keeps one size.
+function stableVH(){
+  let p = document.getElementById("vhProbe");
+  if (!p) { p = document.createElement("div"); p.id = "vhProbe"; p.setAttribute("aria-hidden", "true"); document.body.appendChild(p); }
+  return p.offsetHeight || window.innerHeight;
+}
 function fitBoard(){
   const box = document.querySelector(".boardbox"); if (!box) return;
-  const top = box.getBoundingClientRect().top + window.scrollY, avail = Math.max(320, window.innerHeight - top - 14);
+  const top = box.getBoundingClientRect().top + window.scrollY, avail = Math.max(320, stableVH() - top - 14);
   box.style.setProperty("--maph", avail + "px");
 }
 window.addEventListener("resize", fitBoard);
@@ -1313,7 +1326,20 @@ function applyZoom(z, ox, oy){
   zoom = z; svg.style.setProperty("--z", z); bw.classList.toggle("pan", z > 1);
   bw.scrollLeft = l; bw.scrollTop = t;
 }
-function setZoom(z){ cancelAnimationFrame(viewAnim); applyZoom(z); }
+function setZoom(z){ cancelAnimationFrame(viewAnim); dropPanBack(); applyZoom(z); }
+/* Back to your view: after another player's claim pans the map, a button returns it to where you were looking.
+   It goes away once used, or as soon as you move the map yourself. */
+let panBack = null;
+function showPanBack(){
+  const box = document.querySelector(".boardbox"); if (!box) return;
+  let b = box.querySelector("#panBack");
+  if (!panBack) { b?.remove(); return; }
+  if (b) return;
+  box.insertAdjacentHTML("beforeend", `<button id="panBack" class="panback" aria-label="Back to your view">↩ Back to my view</button>`);
+  b = box.querySelector("#panBack");
+  b.onclick = () => { const v = panBack; dropPanBack(); if (v) glideTo(v); };
+}
+function dropPanBack(){ if (!panBack) return; panBack = null; showPanBack(); }
 function routeAt(clientX, clientY, pointerType){
   const svg = document.querySelector(".boardwrap svg"); if (!svg || !state) return null;
   const rc = svg.getBoundingClientRect(), W = BOARD.canvas.width, scale = rc.width / W;
@@ -1357,7 +1383,7 @@ function wireBoard(){
     pts.set(e.pointerId, { x:e.clientX, y:e.clientY });
     try { bw.setPointerCapture(e.pointerId); } catch {}
     if (pts.size === 1) g = { mode:"pan", x0:e.clientX, y0:e.clientY, l0:bw.scrollLeft, t0:bw.scrollTop, moved:false, type:e.pointerType };
-    else if (pts.size === 2) pinchStart();
+    else if (pts.size === 2) { dropPanBack(); pinchStart(); }
   });
   bw.addEventListener("pointermove", e => {
     if (!pts.has(e.pointerId)) { if (e.pointerType === "mouse") setHover(routeAt(e.clientX, e.clientY, "mouse")); return; }
@@ -1366,6 +1392,7 @@ function wireBoard(){
     if (g.mode === "pan") {
       const dx = e.clientX - g.x0, dy = e.clientY - g.y0;
       if (!g.moved && Math.hypot(dx, dy) < (g.type === "mouse" ? 5 : 10)) return;
+      if (!g.moved) dropPanBack();
       g.moved = true; bw.classList.add("dragging"); setHover(null);
       bw.scrollLeft = g.l0 - dx; bw.scrollTop = g.t0 - dy;
     } else if (g.mode === "pinch" && pts.size >= 2) {
@@ -1383,7 +1410,7 @@ function wireBoard(){
     if (g?.mode === "pan" && !g.moved) {
       const now = Date.now(), dbl = e.pointerType !== "mouse" && now - lastTap.t < 320 && Math.hypot(e.clientX - lastTap.x, e.clientY - lastTap.y) < 40;
       lastTap = dbl ? { t:0, x:0, y:0 } : { t:now, x:e.clientX, y:e.clientY };
-      if (dbl) { const [ox, oy] = local(e.clientX, e.clientY); applyZoom(zoom >= ZOOM_MAX - .01 ? 1 : zoom * 2, ox, oy); }
+      if (dbl) { dropPanBack(); const [ox, oy] = local(e.clientX, e.clientY); applyZoom(zoom >= ZOOM_MAX - .01 ? 1 : zoom * 2, ox, oy); }
       else {
         const id = routeAt(e.clientX, e.clientY, e.pointerType);
         if (id !== selRoute) { selRoute = id; render(); }
@@ -1393,9 +1420,9 @@ function wireBoard(){
   };
   bw.addEventListener("pointerup", end); bw.addEventListener("pointercancel", end);
   bw.addEventListener("pointerleave", e => { if (e.pointerType === "mouse" && !pts.size) setHover(null); });
-  bw.addEventListener("dblclick", e => { if (lastPointer !== "mouse") return; const [ox, oy] = local(e.clientX, e.clientY); applyZoom(zoom >= ZOOM_MAX - .01 ? 1 : zoom * 2, ox, oy); });
+  bw.addEventListener("dblclick", e => { if (lastPointer !== "mouse") return; dropPanBack(); const [ox, oy] = local(e.clientX, e.clientY); applyZoom(zoom >= ZOOM_MAX - .01 ? 1 : zoom * 2, ox, oy); });
   bw.addEventListener("wheel", e => {
-    cancelAnimationFrame(viewAnim);
+    cancelAnimationFrame(viewAnim); dropPanBack();
     // Like a web map: the wheel zooms around the pointer (with or without Cmd/Ctrl), and dragging moves the map.
     e.preventDefault();
     const dy = Math.max(-100, Math.min(100, e.deltaY * (e.deltaMode === 1 ? 33 : e.deltaMode === 2 ? 400 : 1)));
@@ -1774,10 +1801,10 @@ function lastMoveOf(pid){
 }
 // Banner queue: one at a time, ~3 s each; a draw that grows (second card) updates the banner in place.
 const bannerQ = []; let bannerCur = null, bannerTimer = 0;
-function banner(key, text, sub, color){
+function banner(key, text, sub, color, you){
   if (bannerCur?.key === key) { bannerCur.text = text; bannerCur.sub = sub; showBanner(bannerCur, true); return; }
   const q = bannerQ.find(b => b.key === key); if (q) { q.text = text; q.sub = sub; return; }
-  bannerQ.push({ key, text, sub, color });
+  bannerQ.push({ key, text, sub, color, you });
   if (!bannerCur) return nextBanner();
   // Something new is waiting: let the current banner finish soon instead of its full time.
   clearTimeout(bannerTimer); bannerTimer = setTimeout(() => { document.getElementById("moveBanner")?.classList.remove("show"); setTimeout(nextBanner, 260); }, 900);
@@ -1791,7 +1818,7 @@ function nextBanner(){
 function showBanner(b, extend){
   let el = document.getElementById("moveBanner");
   if (!el) { el = document.createElement("div"); el.id = "moveBanner"; el.setAttribute("role", "status"); el.setAttribute("aria-live", "polite"); document.body.appendChild(el); }
-  el.innerHTML = `<div class="mb" style="--pc:${b.color}"><span class="dot"></span><span>${esc(b.text)}${b.sub ? ` <span class="sub">· ${esc(b.sub)}</span>` : ""}</span></div>`;
+  el.innerHTML = `<div class="mb${b.you ? " you" : ""}" style="--pc:${b.color}"><span class="dot"></span><span>${esc(b.text)}${b.sub ? ` <span class="sub">· ${esc(b.sub)}</span>` : ""}</span></div>`;
   el.classList.add("show");
   clearTimeout(bannerTimer);
   bannerTimer = setTimeout(() => { el.classList.remove("show"); setTimeout(nextBanner, bannerQ.length ? 260 : 0); }, bannerQ.length ? 2200 : 3000);
@@ -1806,8 +1833,10 @@ function routeView(id){
   const fit = Math.min(bw.clientWidth / ((x1 - x0) * s1), bw.clientHeight / ((y1 - y0) * s1));
   return { z:Math.max(1, Math.min(zoom, fit)), cx:(x0 + x1) / 2, cy:(y0 + y1) / 2 };
 }
-function animateClaim(id){
+function animateClaim(id, pid){
   const v = routeView(id);
+  // Someone else's claim moved the map: remember where you were (the first view, if several claims pan in a row) and offer to go back.
+  if (v && pid !== me && !panBack) { panBack = mapView(); showPanBack(); }
   if (v) glideTo(v);
   claimAnim[id] = performance.now() + (v ? 600 : 150);
   const total = (v ? 600 : 150) + (ROUTE[id].length * CAR_STEP + 1.9) * 1000;
@@ -1979,6 +2008,8 @@ function eventSound(e, s){
 let tootDelay = () => 0, turnPulseAt = 0, lobbyN = 0, sndConn = null, sndErr = null;
 function yourTurn(){
   turnPulseAt = performance.now();
+  // On a shared screen the hand-off screen already says whose turn it is.
+  if (!local) { const p = state.players.find(x => x.id === me); banner(`you-${state.evN}`, "Your turn", "", SEAT_COLORS[p?.color ?? 0][1], true); }
   if (!local) playAt(tootDelay(), "chime");
   if (!local) { try { navigator.vibrate?.(120); } catch {} }
 }
@@ -2005,10 +2036,9 @@ function afterRender(){
   for (const [k, e] of fresh.entries()) {
     const t = evText(e), pl = s.players.find(p => p.id === e.pid);
     if (t && !(e.type === "kept" && e.initial)) banner(e.type === "draw" ? `draw-${e.pid}-${e.n - (e.face.length + e.blind) + 1}` : `ev-${e.n}`, t[0], t[1], SEAT_COLORS[pl?.color ?? 0][1]);
-    if (e.type === "claim") animateClaim(e.routeId);
+    if (e.type === "claim") animateClaim(e.routeId, e.pid);
     if (e.type === "draw") showDraw(e, gained);
     if (e.type === "turn" && e.pid === me && s.phase !== "ended") yourTurn();
-    else if (e.type === "turn" && !local && s.phase !== "ended" && sndMode() === "on" && fresh.length - k <= 3) playAt(tootDelay(), "chime");
     if (fresh.length - k <= 3) eventSound(e, s); // after a catch-up, only the last few moves make a sound
   }
   replayGlows();
@@ -2037,7 +2067,8 @@ function toggleKeep(el){
 }
 function toggleTicketFocus(id){
   if (focusTk?.id === id) { const back = focusTk.prev; focusTk = null; hlTicket = lastPointer === "mouse" ? id : null; render(); glideTo(back); return; }
-  const prev = focusTk ? focusTk.prev : mapView(), v = ticketView(id); if (!v) return;
+  const prev = focusTk ? focusTk.prev : (panBack || mapView()), v = ticketView(id); if (!v) return;
+  dropPanBack();
   focusTk = { id, prev }; hlTicket = id; render(); glideTo(v);
 }
 // A click or tap anywhere other than the focused ticket drops the focus, leaving the map as it is.
